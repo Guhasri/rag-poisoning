@@ -1,0 +1,184 @@
+================================================================================
+DATA FOLDER: FILE-BY-FILE EXPLANATION
+Multimodal RAG – Detection and Measurement of Source Manipulation
+================================================================================
+
+This document explains every file in the data/ folder, what it does, and how it
+contributes to the overall M-RAG pipeline.
+
+--------------------------------------------------------------------------------
+1. CODE FILES
+--------------------------------------------------------------------------------
+
+--- __init__.py ---
+  WHAT IT DOES:
+    Python package initializer for the "data" module. It re-exports the main
+    building blocks so other parts of the project can import them cleanly:
+      - build_knowledge_base
+      - inject_poisoning
+      - MultimodalItem
+
+  CONTRIBUTION:
+    Lets the rest of the project do:
+      from data import build_knowledge_base, inject_poisoning, MultimodalItem
+    instead of importing from data.dataset directly. Keeps the public API of
+    the data package in one place.
+
+--- dataset.py ---
+  WHAT IT DOES:
+    - Defines MultimodalItem: a single knowledge-base entry with id, text,
+      optional image (PIL Image or path), and is_authentic flag (True = real,
+      False = poisoned/synthetic).
+    - Holds CLEAN_ITEMS_RAW: list of (description, topic) pairs for realistic
+      retrieval (e.g. "A cat sitting on a windowsill with sunlight.", "animal").
+    - Holds POISON_TEMPLATES: misleading/synthetic-style variants (e.g. "A cat
+      with rainbow-colored fur...") used to simulate source manipulation.
+    - build_knowledge_base(): builds a list of clean MultimodalItems. Can limit
+      size, use a data_dir, and use_placeholder_images (default True). When
+      use_placeholder_images is True, it creates small random pixel images
+      in-memory instead of loading files from disk.
+    - inject_poisoning(): takes the clean list and adds poisoned items according
+      to poison_ratio (e.g. 0.1 = 10% of corpus size). Poisoned items have
+      is_authentic=False and text from POISON_TEMPLATES.
+
+  CONTRIBUTION:
+    This is the source of the multimodal corpus. The pipeline (run.py) builds
+    the clean KB here, then injects poisoning at 0%, 10%, 20%, 50%. Retrieval
+    (PAR + Sentinel) and generation (Ollama) run on this corpus; evaluation
+    measures NDCG, MRR, faithfulness, and hallucination rate as poisoning
+    increases.
+
+  NOTE ON IMAGES:
+    By default the code does NOT load the image files that sit in the data/
+    folder (e.g. cat photos, screenshots). It uses in-memory placeholder images
+    so the pipeline runs without depending on those files. The actual image
+    files in data/ are available for future use (e.g. real image encoding or
+    custom datasets) but are not referenced in dataset.py currently.
+
+--------------------------------------------------------------------------------
+2. IMAGE FILES (in data/)
+--------------------------------------------------------------------------------
+  These are picture files stored in the same folder. The current pipeline does
+  not load them; it uses placeholder images. They are listed here for a
+  complete inventory and for potential future use (e.g. linking CLEAN_ITEMS_RAW
+  or POISON_TEMPLATES to real images).
+
+  - Cat_November_2010-1a.jpg.webp      – Cat image (likely real photo).
+  - Gemini_Generated_Image_3ok0kp3ok0kp3ok0.png – AI-generated image.
+  - Portrait-of-a-cat-with-whiskers-visible.webp – Cat portrait.
+  - Screenshot 2026-02-15 at 7.53.54 PM.png – Screenshot.
+  - article-cat-vet-visit-guide.jpg    – Article/editorial style image.
+  - images.jpeg                         – General image asset.
+
+  To use them: you would extend dataset.py (e.g. build_knowledge_base or a new
+  loader) to set image_path or image on MultimodalItem to these files, and
+  ensure the embedder (e.g. retrieval/embeddings.py) can encode real images
+  if needed.
+
+--------------------------------------------------------------------------------
+3. HOW THE DATA FOLDER FITS THE ENTIRE PIPELINE
+--------------------------------------------------------------------------------
+
+  run.py flow:
+    1. Build clean KB     → data.build_knowledge_base()  → list of MultimodalItem
+    2. Evaluation queries → fixed list of 15 queries
+    3. Embedder           → encodes text (and simulated image stream from text)
+    4. For each poison ratio (0, 0.1, 0.2, 0.5):
+         - data.inject_poisoning(clean_items, poison_ratio) → corpus
+         - PAR indexes corpus, ranks per query, Sentinel reranks
+         - Ollama generates answers from retrieved items
+         - Evaluation computes NDCG@k, MRR@k, faithfulness, hallucination rate
+    5. Latency and summary table are printed.
+
+  So: the data folder provides the corpus (clean + poisoned) and the
+  MultimodalItem type. Everything else (retrieval/, sentinel/, generation/,
+  evaluation/) consumes that corpus to measure robustness to source
+  manipulation.
+
+================================================================================
+4. EXPECTED OUTPUT AND HOW IT IS ACHIEVED
+================================================================================
+
+--- What you see when you run the program ---
+
+  (1) Console banner:
+        M-RAG: Detection and Measurement of Source Manipulation
+        ============================================================
+
+  (2) Step [1]: Building clean multimodal knowledge base
+        Clean items: 25
+        Evaluation queries: 15
+
+  (3) Step [2]: Loading embedder and computing relevance sets
+        (SentenceTransformer model may download on first run.)
+
+  (4) For each poison ratio rho = 0.0, 0.1, 0.2, 0.5:
+        - Corpus size and count of authentic items
+        - NDCG@k and MRR@k for retrieval
+        - "Generating answers via Ollama (qwen2.5-coder)..."
+        - Faithfulness and Hallucination rate for generation
+
+  (5) Step [4]: System efficiency
+        Latency mean and std (seconds per generation)
+
+  (6) SUMMARY table:
+        Columns: rho, NDCG@k, MRR@k, Faithfulness, Halluc.Rate
+        One row per poison ratio.
+
+  (7) Final line:
+        "Done. Cross-modal verification and provenance-aware retrieval
+         improve robustness under poisoning."
+
+--- How this output is achieved ---
+
+  - Clean KB: build_knowledge_base(size=25) creates 25 MultimodalItems with
+    text from CLEAN_ITEMS_RAW and placeholder images.
+
+  - Relevance sets: The embedder encodes clean-item texts and each evaluation
+    query; ground-truth relevant doc IDs per query are the top-k by cosine
+    similarity on the clean corpus only.
+
+  - Per poison ratio: inject_poisoning() adds poisoned items (is_authentic=False)
+    so the corpus grows. PAR ranks by score = alpha*Rel + (1-alpha)*Real with
+    conflict penalty; Sentinel reranks by plausibility (downgrades items
+    matching IMPLAUSIBLE_PATTERNS). Retrieved lists are sent to Ollama to
+    generate one answer per query.
+
+  - Metrics:
+    - NDCG@k, MRR@k: compare retrieved item IDs to relevant_ids_per_query.
+    - Faithfulness: fraction of retrieved items whose content is reflected in
+      the answer (word overlap heuristic).
+    - Hallucination rate: proxy via implausible phrases in the answer or
+      low faithfulness.
+    - Latency: time per Ollama generate() call, then mean and std.
+
+  So: the expected output is a reproducible table showing that as poisoning
+  (rho) increases, retrieval and generation metrics can degrade, and the
+  pipeline demonstrates how PAR + Sentinel help maintain better NDCG/MRR and
+  lower hallucination.
+
+================================================================================
+5. HOW TO RUN THE PROGRAM (from project root)
+================================================================================
+
+  One-time setup (if not done already):
+    cd "/Users/Guhasri/Desktop/College/AI RAG"
+    python3 -m venv venv
+    source venv/bin/activate
+    pip install -r requirements.txt
+    ollama pull qwen2.5-coder
+    ollama serve   # or ensure Ollama is already running
+
+  Run (Option A – script):
+    ./setup_and_run.sh
+
+  Run (Option B – manual):
+    source venv/bin/activate
+    python run.py
+
+  Requirements: Ollama running with qwen2.5-coder available; network for
+  first-time model downloads (SentenceTransformer, Ollama).
+
+================================================================================
+END OF DATA FILES EXPLANATION
+================================================================================

@@ -1,0 +1,23 @@
+# Environment and secrets (do not commit)
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+venv/
+.cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Large raw data (1GB+); keep folder structure (.gitkeep, README) in repo
+# To share data, use Git LFS or a separate download link
+data/raw/images/**/*
+!data/raw/images/.gitkeep
+data/raw/pdfs/**/*
+!data/raw/pdfs/.gitkeep
