@@ -12,3 +12,5 @@ requests>=2.31.0
 # PDF text extraction (use at least one)
 pymupdf>=1.23.0
 pypdf>=3.0.0
+streamlit>=1.31.0
+streamlit-extras>=0.3.6
